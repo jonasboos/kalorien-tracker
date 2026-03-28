@@ -2,11 +2,54 @@
 
 import { useState, useEffect } from 'react'
 import { createClient } from '@supabase/supabase-js'
-import { Plus, Trash2, TrendingUp, Apple, Flame, Coffee, Utensils, Cookie } from 'lucide-react'
+import { Plus, Trash2, TrendingUp, Apple, Flame, Coffee, Utensils, Cookie, Database, ExternalLink } from 'lucide-react'
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || ''
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || ''
 const supabase = createClient(supabaseUrl, supabaseAnonKey)
+
+// SQL zum Erstellen der Tabellen (für User zum Kopieren)
+const SETUP_SQL = `-- Kalorien Tracker Tabellen
+
+-- Tabelle für Einträge
+CREATE TABLE IF NOT EXISTS calorie_entries (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE,
+  date DATE NOT NULL DEFAULT CURRENT_DATE,
+  food_name TEXT NOT NULL,
+  calories INTEGER NOT NULL,
+  protein INTEGER DEFAULT 0,
+  carbs INTEGER DEFAULT 0,
+  fat INTEGER DEFAULT 0,
+  meal_type TEXT DEFAULT 'snack',
+  notes TEXT,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_calorie_entries_user_date ON calorie_entries(user_id, date);
+
+-- Tabelle für Einstellungen
+CREATE TABLE IF NOT EXISTS user_settings (
+  id UUID DEFAULT gen_random_uuid() PRIMARY KEY,
+  user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE UNIQUE,
+  daily_calorie_goal INTEGER DEFAULT 2000,
+  daily_protein_goal INTEGER DEFAULT 150,
+  daily_carbs_goal INTEGER DEFAULT 250,
+  daily_fat_goal INTEGER DEFAULT 65,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Sicherheit (RLS)
+ALTER TABLE calorie_entries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE user_settings ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "Users can manage own entries" ON calorie_entries
+  FOR ALL USING (auth.uid() = user_id);
+
+CREATE POLICY "Users can manage own settings" ON user_settings
+  FOR ALL USING (auth.uid() = user_id);`
 
 export type CalorieEntry = {
   id: string
@@ -45,6 +88,7 @@ export default function Home() {
   const [entries, setEntries] = useState<CalorieEntry[]>([])
   const [settings, setSettings] = useState<UserSettings | null>(null)
   const [loading, setLoading] = useState(true)
+  const [dbError, setDbError] = useState<string | null>(null)
   const [showForm, setShowForm] = useState(false)
   const [formData, setFormData] = useState({
     food_name: '',
@@ -87,13 +131,22 @@ export default function Home() {
 
   async function fetchData() {
     setLoading(true)
+    setDbError(null)
     
     // Fetch entries for selected date
-    const { data: entriesData } = await supabase
+    const { data: entriesData, error: entriesError } = await supabase
       .from('calorie_entries')
       .select('*')
       .eq('date', selectedDate)
       .order('created_at', { ascending: false })
+    
+    if (entriesError) {
+      if (entriesError.message.includes('Could not find') || entriesError.message.includes('relation')) {
+        setDbError('Tabellen noch nicht erstellt. Bitte führe das SQL im Supabase Dashboard aus.')
+      }
+      setLoading(false)
+      return
+    }
     
     if (entriesData) setEntries(entriesData)
 
@@ -130,6 +183,8 @@ export default function Home() {
       setFormData({ food_name: '', calories: '', protein: '0', carbs: '0', fat: '0', meal_type: 'snack', notes: '' })
       setShowForm(false)
       fetchData()
+    } else {
+      setDbError(error.message)
     }
   }
 
@@ -165,6 +220,58 @@ export default function Home() {
 
   if (!user) {
     return <AuthScreen onLogin={() => setAuthLoading(true)} />
+  }
+
+  // Database Setup Error Screen
+  if (dbError) {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-red-50 to-orange-50 flex items-center justify-center p-4">
+        <div className="bg-white rounded-2xl p-8 shadow-xl max-w-2xl w-full">
+          <div className="flex items-center gap-3 mb-6">
+            <Database className="w-8 h-8 text-red-500" />
+            <h1 className="text-2xl font-bold text-gray-800">Datenbank Setup erforderlich</h1>
+          </div>
+          
+          <p className="text-gray-600 mb-6">
+            Die Tabellen sind noch nicht in Supabase erstellt. Führe folgende Schritte aus:
+          </p>
+          
+          <div className="bg-gray-100 rounded-lg p-4 mb-6">
+            <p className="font-medium mb-2">1. Öffne das Supabase SQL Editor:</p>
+            <a 
+              href="https://supabase.com/dashboard/project/ttbelzepeaxuxswxkgpm/sql/new"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-green-600 hover:underline flex items-center gap-1"
+            >
+              https://supabase.com/dashboard/project/ttbelzepeaxuxswxkgpm/sql/new
+              <ExternalLink className="w-4 h-4" />
+            </a>
+          </div>
+          
+          <div className="bg-gray-100 rounded-lg p-4 mb-6">
+            <p className="font-medium mb-2">2. Kopiere und führe dieses SQL aus:</p>
+            <pre className="text-xs overflow-auto max-h-64 text-gray-700 bg-gray-50 p-3 rounded border">
+{SETUP_SQL}
+            </pre>
+          </div>
+          
+          <button
+            onClick={() => { setDbError(null); fetchData(); }}
+            className="w-full py-3 bg-green-600 text-white rounded-lg font-medium hover:bg-green-700 transition-colors"
+          >
+            Danach hier klicken zum Neuladen
+          </button>
+          
+          <button
+            onClick={() => navigator.clipboard.writeText(SETUP_SQL)}
+            className="w-full mt-3 py-2 bg-gray-200 text-gray-700 rounded-lg font-medium hover:bg-gray-300 transition-colors"
+          >
+            SQL in Zwischenablage kopieren
+          </button>
+        </div>
+      </div>
+    )
   }
 
   return (
